@@ -1,0 +1,143 @@
+import json
+
+from app.agent.prompts import (
+    CLASSIFY_INTENT_PROMPT,
+    FALLBACK_PROMPT,
+    GENERAL_ANSWER_PROMPT,
+    KNOWLEDGE_ANSWER_PROMPT,
+)
+from app.agent.state import AgentState, Intent
+from app.api.schemas import Source
+from app.config import Settings
+from app.errors import ModelError
+from app.llm.base import ChatMessage, ChatModel
+from app.rag.qdrant import RetrievedChunk
+from app.rag.retriever import Retriever
+
+
+class AgentNodes:
+    def __init__(
+        self,
+        model: ChatModel,
+        retriever: Retriever,
+        settings: Settings,
+    ) -> None:
+        self._model = model
+        self._retriever = retriever
+        self._max_context_chars = settings.max_context_chars
+
+    async def classify_intent(self, state: AgentState) -> AgentState:
+        response = await self._model.complete(
+            [
+                ChatMessage(role="system", content=CLASSIFY_INTENT_PROMPT),
+                ChatMessage(role="user", content=state["message"]),
+            ],
+            json_mode=True,
+            temperature=0,
+        )
+        return {"intent": self._parse_intent(response)}
+
+    async def retrieve_knowledge(self, state: AgentState) -> AgentState:
+        chunks = await self._retriever.retrieve(state["message"])
+        return {"chunks": chunks}
+
+    async def build_context(self, state: AgentState) -> AgentState:
+        context, sources = self._render_context(state.get("chunks", []))
+        return {"context": context, "sources": sources}
+
+    async def generate_answer(self, state: AgentState) -> AgentState:
+        intent = state["intent"]
+        if intent == Intent.KNOWLEDGE_QUERY:
+            context = state.get("context", "")
+            evidence = context or "No relevant knowledge chunks were retrieved."
+            system_prompt = f"{KNOWLEDGE_ANSWER_PROMPT}\n\nKNOWLEDGE CONTEXT:\n{evidence}"
+        else:
+            system_prompt = GENERAL_ANSWER_PROMPT
+
+        answer = await self._model.complete(
+            [
+                ChatMessage(role="system", content=system_prompt),
+                ChatMessage(role="user", content=state["message"]),
+            ],
+            temperature=0.2,
+        )
+        return {"answer": answer}
+
+    async def call_tool(self, _state: AgentState) -> AgentState:
+        return {
+            "fallback_reason": (
+                "This request requires current data from an external tool, but no MCP "
+                "tool is enabled for it yet."
+            )
+        }
+
+    async def fallback_response(self, state: AgentState) -> AgentState:
+        reason = state.get("fallback_reason") or self._fallback_reason(state["intent"])
+        answer = await self._model.complete(
+            [
+                ChatMessage(role="system", content=f"{FALLBACK_PROMPT}\n\nLIMITATION: {reason}"),
+                ChatMessage(role="user", content=state["message"]),
+            ],
+            temperature=0.1,
+        )
+        return {"answer": answer, "sources": []}
+
+    @staticmethod
+    def _parse_intent(response: str) -> Intent:
+        candidate = response.strip()
+        if candidate.startswith("```"):
+            lines = candidate.splitlines()
+            candidate = "\n".join(lines[1:-1]).strip() if len(lines) > 2 else candidate
+        start = candidate.find("{")
+        end = candidate.rfind("}")
+        if start >= 0 and end > start:
+            candidate = candidate[start : end + 1]
+        try:
+            payload = json.loads(candidate)
+            intent_value = payload["intent"]
+            return Intent(intent_value)
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+            raise ModelError("The LLM returned an invalid intent classification") from error
+
+    def _render_context(self, chunks: list[RetrievedChunk]) -> tuple[str, list[Source]]:
+        rendered: list[str] = []
+        sources: list[Source] = []
+        seen: set[tuple[str, str]] = set()
+        used_chars = 0
+
+        for chunk in chunks:
+            identity = (chunk.source_path, chunk.content)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            source_number = len(sources) + 1
+            section = f"; section={chunk.section}" if chunk.section else ""
+            header = (
+                f"[SOURCE {source_number}] title={chunk.title}; "
+                f"path={chunk.source_path}{section}; score={chunk.score:.4f}"
+            )
+            separator = "\n\n" if rendered else ""
+            remaining = self._max_context_chars - used_chars - len(separator) - len(header) - 1
+            if remaining <= 0:
+                break
+            content = chunk.content[:remaining]
+            rendered.append(f"{header}\n{content}")
+            used_chars += len(separator) + len(header) + 1 + len(content)
+            sources.append(
+                Source(
+                    title=chunk.title,
+                    source_path=chunk.source_path,
+                    section=chunk.section,
+                    score=chunk.score,
+                )
+            )
+            if len(content) < len(chunk.content):
+                break
+
+        return "\n\n".join(rendered), sources
+
+    @staticmethod
+    def _fallback_reason(intent: Intent) -> str:
+        if intent == Intent.INCOMPLETE_QUERY:
+            return "The request does not contain enough information to answer safely."
+        return "The request is outside the capabilities currently enabled for this agent."

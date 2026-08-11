@@ -1,0 +1,1 @@
+"""Capa Negra agent service."""

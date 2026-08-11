@@ -1,0 +1,45 @@
+name: capa-negra
+
+services:
+  agent-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: capa-negra:${IMAGE_TAG:-local}
+    container_name: club-tiempo-libre-agent
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:${API_PORT:-8000}"
+    networks:
+      - traefik
+      - internal
+    volumes:
+      - huggingface_cache:/home/app/.cache/huggingface
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=traefik_network"
+      - "traefik.http.routers.capa-negra.rule=Host(`${TRAEFIK_HOST:?Set TRAEFIK_HOST}`)"
+      - "traefik.http.routers.capa-negra.entrypoints=${TRAEFIK_ENTRYPOINT:-web}"
+      - "traefik.http.services.capa-negra.loadbalancer.server.port=${API_PORT:-8000}"
+    stop_grace_period: 30s
+
+networks:
+  traefik:
+    external: true
+    name: traefik_network
+  internal:
+    internal: true
+
+volumes:
+  huggingface_cache:
+    name: capa-negra-huggingface-cache

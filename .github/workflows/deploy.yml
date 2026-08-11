@@ -1,0 +1,184 @@
+name: Deploy
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-capa-negra-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to k4nts
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on:
+      - self-hosted
+      - k4nts-capa-negra
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout validated revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Validate deployment configuration
+        env:
+          QDRANT_URL: ${{ vars.QDRANT_URL }}
+          QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
+          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          TRAEFIK_HOST: ${{ vars.TRAEFIK_HOST }}
+        run: |
+          for name in QDRANT_URL LLM_PROVIDER LLM_MODEL LLM_BASE_URL TRAEFIK_HOST
+          do
+            if [ -z "$(printenv "$name")" ]; then
+              echo "::error::Missing repository variable: $name"
+              exit 1
+            fi
+          done
+          for name in QDRANT_API_KEY AGENT_API_KEY
+          do
+            if [ -z "$(printenv "$name")" ]; then
+              echo "::error::Missing repository secret: $name"
+              exit 1
+            fi
+          done
+          requires_llm_api_key=false
+          if [ "$LLM_PROVIDER" = openai ]; then
+            requires_llm_api_key=true
+          fi
+          case "$LLM_BASE_URL" in
+            https://generativelanguage.googleapis.com/*)
+              requires_llm_api_key=true
+              ;;
+          esac
+          if [ "$requires_llm_api_key" = true ] && [ -z "$LLM_API_KEY" ]; then
+            echo "::error::Missing repository secret: LLM_API_KEY"
+            exit 1
+          fi
+
+      - name: Create protected environment file
+        id: environment
+        env:
+          QDRANT_URL: ${{ vars.QDRANT_URL }}
+          QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
+          QDRANT_COLLECTION: ${{ vars.QDRANT_COLLECTION || 'club-tiempo-libre-knowledge' }}
+          EMBEDDING_MODEL: ${{ vars.EMBEDDING_MODEL || 'BAAI/bge-m3' }}
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+          TRAEFIK_HOST: ${{ vars.TRAEFIK_HOST }}
+          TRAEFIK_ENTRYPOINT: ${{ vars.TRAEFIK_ENTRYPOINT || 'web' }}
+          IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          env_file="$RUNNER_TEMP/capa-negra.env"
+          umask 077
+          {
+            printf 'QDRANT_URL=%s\n' "$QDRANT_URL"
+            printf 'QDRANT_API_KEY=%s\n' "$QDRANT_API_KEY"
+            printf 'QDRANT_COLLECTION=%s\n' "$QDRANT_COLLECTION"
+            printf 'EMBEDDING_MODEL=%s\n' "$EMBEDDING_MODEL"
+            printf 'EMBEDDING_DEVICE=cpu\n'
+            printf 'EMBEDDING_DIMENSION=1024\n'
+            printf 'LLM_PROVIDER=%s\n' "$LLM_PROVIDER"
+            printf 'LLM_MODEL=%s\n' "$LLM_MODEL"
+            printf 'LLM_BASE_URL=%s\n' "$LLM_BASE_URL"
+            printf 'LLM_API_KEY=%s\n' "$LLM_API_KEY"
+            printf 'API_HOST=0.0.0.0\n'
+            printf 'API_PORT=8000\n'
+            printf 'AGENT_API_KEY=%s\n' "$AGENT_API_KEY"
+            printf 'LOG_LEVEL=INFO\n'
+            printf 'ENVIRONMENT=production\n'
+            printf 'TRAEFIK_HOST=%s\n' "$TRAEFIK_HOST"
+            printf 'TRAEFIK_ENTRYPOINT=%s\n' "$TRAEFIK_ENTRYPOINT"
+            printf 'IMAGE_TAG=%s\n' "$IMAGE_TAG"
+          } > "$env_file"
+          echo "path=$env_file" >> "$GITHUB_OUTPUT"
+
+      - name: Synchronize deployment directory
+        env:
+          ENV_FILE: ${{ steps.environment.outputs.path }}
+        run: |
+          deploy_dir=/home/k4nts/docker-compose/capa-negra
+          install -d -m 0755 "$deploy_dir"
+          rsync --archive --delete \
+            --exclude .git \
+            --exclude .env \
+            --exclude .venv \
+            --exclude __pycache__ \
+            "$GITHUB_WORKSPACE/" "$deploy_dir/"
+          install -m 0600 "$ENV_FILE" "$deploy_dir/.env"
+
+      - name: Deploy with Docker Compose
+        working-directory: /home/k4nts/docker-compose/capa-negra
+        run: |
+          docker compose config --quiet
+          docker compose build --pull
+          docker compose up -d --remove-orphans --wait
+          docker compose ps
+
+      - name: Verify health endpoint
+        run: |
+          curl --fail --silent --show-error \
+            --retry 20 --retry-delay 3 --retry-connrefused \
+            http://127.0.0.1:8000/health
+
+      - name: Verify knowledge response
+        env:
+          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from urllib.request import Request, urlopen
+
+          request = Request(
+              "http://127.0.0.1:8000/chat",
+              data=json.dumps(
+                  {"message": "What is the registration process for a camp?"}
+              ).encode(),
+              headers={
+                  "Content-Type": "application/json",
+                  "X-API-Key": os.environ["AGENT_API_KEY"],
+              },
+              method="POST",
+          )
+          with urlopen(request, timeout=600) as response:
+              payload = json.load(response)
+
+          if not isinstance(payload.get("answer"), str) or not payload["answer"].strip():
+              raise SystemExit("The production agent returned an empty answer")
+          if not payload.get("sources"):
+              raise SystemExit("The production agent returned no knowledge sources")
+          PY
+
+      - name: Show service logs on failure
+        if: failure()
+        working-directory: /home/k4nts/docker-compose/capa-negra
+        run: docker compose logs --tail=100 agent-api
+
+      - name: Remove temporary environment file
+        if: always()
+        env:
+          ENV_FILE: ${{ steps.environment.outputs.path }}
+        run: |
+          if [ -n "$ENV_FILE" ]; then
+            rm -f "$ENV_FILE"
+          fi
