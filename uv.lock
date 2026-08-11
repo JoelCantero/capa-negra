@@ -45,6 +45,7 @@ source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "langchain-core" },
     { name = "langgraph" },
     { name = "pydantic-settings" },
     { name = "qdrant-client" },
@@ -64,6 +65,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "langchain-core", specifier = ">=1,<2" },
     { name = "langgraph", specifier = ">=1,<2" },
     { name = "pydantic-settings", specifier = ">=2.8,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3,<10" },

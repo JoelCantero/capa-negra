@@ -1,5 +1,7 @@
 import json
 
+from langchain_core.messages import AIMessage, HumanMessage
+
 from app.agent.prompts import (
     CLASSIFY_INTENT_PROMPT,
     FALLBACK_PROMPT,
@@ -30,7 +32,7 @@ class AgentNodes:
         response = await self._model.complete(
             [
                 ChatMessage(role="system", content=CLASSIFY_INTENT_PROMPT),
-                ChatMessage(role="user", content=state["message"]),
+                *self._conversation_messages(state),
             ],
             json_mode=True,
             temperature=0,
@@ -38,7 +40,7 @@ class AgentNodes:
         return {"intent": self._parse_intent(response)}
 
     async def retrieve_knowledge(self, state: AgentState) -> AgentState:
-        chunks = await self._retriever.retrieve(state["message"])
+        chunks = await self._retriever.retrieve(self._retrieval_query(state))
         return {"chunks": chunks}
 
     async def build_context(self, state: AgentState) -> AgentState:
@@ -57,11 +59,11 @@ class AgentNodes:
         answer = await self._model.complete(
             [
                 ChatMessage(role="system", content=system_prompt),
-                ChatMessage(role="user", content=state["message"]),
+                *self._conversation_messages(state),
             ],
             temperature=0.2,
         )
-        return {"answer": answer}
+        return {"answer": answer, "messages": [AIMessage(content=answer)]}
 
     async def call_tool(self, _state: AgentState) -> AgentState:
         return {
@@ -76,11 +78,32 @@ class AgentNodes:
         answer = await self._model.complete(
             [
                 ChatMessage(role="system", content=f"{FALLBACK_PROMPT}\n\nLIMITATION: {reason}"),
-                ChatMessage(role="user", content=state["message"]),
+                *self._conversation_messages(state),
             ],
             temperature=0.1,
         )
-        return {"answer": answer, "sources": []}
+        return {"answer": answer, "messages": [AIMessage(content=answer)], "sources": []}
+
+    @staticmethod
+    def _conversation_messages(state: AgentState) -> list[ChatMessage]:
+        messages: list[ChatMessage] = []
+        for message in state.get("messages", []):
+            if not isinstance(message.content, str):
+                continue
+            if isinstance(message, HumanMessage):
+                messages.append(ChatMessage(role="user", content=message.content))
+            elif isinstance(message, AIMessage):
+                messages.append(ChatMessage(role="assistant", content=message.content))
+        return messages
+
+    @staticmethod
+    def _retrieval_query(state: AgentState) -> str:
+        user_messages = [
+            message.content
+            for message in state.get("messages", [])
+            if isinstance(message, HumanMessage) and isinstance(message.content, str)
+        ]
+        return "\n".join(user_messages[-3:]) or state["message"]
 
     @staticmethod
     def _parse_intent(response: str) -> Intent:

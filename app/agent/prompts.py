@@ -11,6 +11,9 @@ with exactly one key named "intent" and one of these values:
 - "incomplete_query": the request lacks enough information to act safely.
 - "unsupported_query": the request is unrelated or cannot be handled.
 
+Use earlier conversation messages only as context. Classify the most recent user
+message as the current request.
+
 Do not answer the request. Return JSON only.
 """.strip()
 

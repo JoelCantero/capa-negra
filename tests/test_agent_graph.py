@@ -1,8 +1,11 @@
 from collections import deque
 from collections.abc import Sequence
 
+from langchain_core.messages import AIMessage, HumanMessage
+
 from app.agent.graph import LangGraphAgent
 from app.agent.nodes import AgentNodes
+from app.agent.state import add_recent_messages
 from app.config import Settings
 from app.llm.base import ChatMessage
 from app.rag.qdrant import RetrievedChunk
@@ -43,6 +46,24 @@ def build_agent(model: FakeChatModel, retriever: FakeRetriever) -> LangGraphAgen
     return LangGraphAgent(AgentNodes(model, retriever, settings))
 
 
+def test_recent_messages_stay_bounded_and_start_with_user() -> None:
+    history = [
+        message
+        for turn in range(10)
+        for message in (
+            HumanMessage(content=f"User {turn}"),
+            AIMessage(content=f"Assistant {turn}"),
+        )
+    ]
+
+    history = add_recent_messages(history, [HumanMessage(content="New turn")])
+    history = add_recent_messages(history, [AIMessage(content="New answer")])
+
+    assert len(history) == 20
+    assert isinstance(history[0], HumanMessage)
+    assert history[-1].content == "New answer"
+
+
 async def test_knowledge_query_retrieves_context_and_returns_sources() -> None:
     model = FakeChatModel(
         [
@@ -62,7 +83,9 @@ async def test_knowledge_query_retrieves_context_and_returns_sources() -> None:
         ]
     )
 
-    response = await build_agent(model, retriever).answer("How is a registration managed?")
+    response = await build_agent(model, retriever).answer(
+        "How is a registration managed?", "knowledge-session"
+    )
 
     assert retriever.queries == ["How is a registration managed?"]
     assert response.sources[0].title == "Registrations"
@@ -74,7 +97,7 @@ async def test_general_query_does_not_call_retriever() -> None:
     model = FakeChatModel(['{"intent":"general_query"}', "Hello! How can I help?"])
     retriever = FakeRetriever()
 
-    response = await build_agent(model, retriever).answer("Hello")
+    response = await build_agent(model, retriever).answer("Hello", "general-session")
 
     assert response.answer == "Hello! How can I help?"
     assert response.sources == []
@@ -90,9 +113,40 @@ async def test_tool_query_returns_controlled_fallback_without_retrieval() -> Non
     )
     retriever = FakeRetriever()
 
-    response = await build_agent(model, retriever).answer("How many people are registered?")
+    response = await build_agent(model, retriever).answer(
+        "How many people are registered?", "tool-session"
+    )
 
     assert "cannot access" in response.answer
     assert response.sources == []
     assert retriever.queries == []
     assert "no MCP tool is enabled" in model.calls[1][0][0]["content"]
+
+
+async def test_conversation_history_is_scoped_to_session() -> None:
+    model = FakeChatModel(
+        [
+            '{"intent":"general_query"}',
+            "Understood.",
+            '{"intent":"general_query"}',
+            "You mentioned Alpha.",
+            '{"intent":"general_query"}',
+            "I do not have prior context.",
+        ]
+    )
+    agent = build_agent(model, FakeRetriever())
+
+    await agent.answer("My camp is Alpha.", "session-a")
+    await agent.answer("Which camp did I mention?", "session-a")
+    await agent.answer("Which camp did I mention?", "session-b")
+
+    same_session_messages = model.calls[2][0]
+    assert [message["content"] for message in same_session_messages[1:]] == [
+        "My camp is Alpha.",
+        "Understood.",
+        "Which camp did I mention?",
+    ]
+    other_session_messages = model.calls[4][0]
+    assert [message["content"] for message in other_session_messages[1:]] == [
+        "Which camp did I mention?"
+    ]

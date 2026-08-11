@@ -1,5 +1,7 @@
 from typing import Any, Protocol
 
+from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from app.agent.nodes import AgentNodes
@@ -9,7 +11,7 @@ from app.errors import AgentServiceError
 
 
 class AgentRuntime(Protocol):
-    async def answer(self, message: str) -> ChatResponse: ...
+    async def answer(self, message: str, session_id: str) -> ChatResponse: ...
 
 
 class LangGraphAgent:
@@ -38,10 +40,21 @@ class LangGraphAgent:
         builder.add_edge("call_tool", "fallback_response")
         builder.add_edge("generate_answer", END)
         builder.add_edge("fallback_response", END)
-        self._graph: Any = builder.compile()
+        self._graph: Any = builder.compile(checkpointer=MemorySaver())
 
-    async def answer(self, message: str) -> ChatResponse:
-        state = await self._graph.ainvoke({"message": message, "sources": []})
+    async def answer(self, message: str, session_id: str) -> ChatResponse:
+        state = await self._graph.ainvoke(
+            {
+                "message": message,
+                "messages": [HumanMessage(content=message)],
+                "chunks": [],
+                "context": "",
+                "answer": "",
+                "sources": [],
+                "fallback_reason": "",
+            },
+            config={"configurable": {"thread_id": session_id}},
+        )
         answer = state.get("answer")
         if not isinstance(answer, str) or not answer.strip():
             raise AgentServiceError("The agent completed without producing an answer")

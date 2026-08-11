@@ -5,9 +5,9 @@ Capa Negra implements an LLM agent built with LangGraph and exposed through an i
 The goal is not to build a simple chatbot. Capa Negra is an agent layer that can consult structured knowledge, decide when context should be retrieved from Qdrant, and evolve toward integrations with operational systems such as Google Sheets, calendars, forms, internal APIs, and automation platforms.
 
 > **Project status:** implemented MVP. The repository contains the LangGraph graph,
-> FastAPI service, Qdrant and LLM adapters, container deployment, tests, and CI/CD.
-> MCP tools, conversational memory, streaming, and production evaluation remain
-> future work.
+> process-local conversational memory, FastAPI service, Qdrant and LLM adapters,
+> container deployment, tests, and CI/CD. MCP tools, durable memory, streaming,
+> and production evaluation remain future work.
 
 ## 🧭 Overview
 
@@ -21,9 +21,9 @@ Capa Negra separates the conversational agent from both the HTTP transport and t
 
 The source documentation does not live in this repository. It is maintained as Doc-as-Code in the [Club Tiempo Libre knowledge site](https://clubtiempolibre.github.io/club-tiempo-libre-knowledge/), built with Zensical and indexed separately into Qdrant. Capa Negra consumes that indexed knowledge.
 
-The project is designed as an evolutionary MVP. The implemented baseline validates
-the complete RAG path while preserving clear extension points for richer
-authentication, metrics, memory, evaluation, and MCP-based tools.
+The project is designed as an evolutionary MVP. The implemented baseline
+validates the complete RAG path while preserving clear extension points for
+richer metrics, durable memory, evaluation, and MCP-based tools.
 
 ## Objectives
 
@@ -89,6 +89,11 @@ LangGraph models the agent as a decision graph with explicit state and condition
 - `fallback_response`
 
 This design keeps retrieval, prompt construction, model invocation, and fallback behavior independently testable. It also makes future tool branches easier to add without coupling them to the HTTP layer.
+
+The graph is compiled with LangGraph's `MemorySaver`. Each API `session_id`
+becomes the graph `thread_id`, allowing the classifier, retrieval query, and
+answer generator to use prior turns from the same conversation. Prompt history
+is limited to the most recent 20 messages.
 
 ### FastAPI
 
@@ -465,6 +470,7 @@ Example request:
 
 ```json
 {
+  "session_id": "n8n-session-123",
   "message": "How is a registration managed?"
 }
 ```
@@ -496,6 +502,36 @@ X-API-Key: <agent-api-key>
 
 The `sources` field provides traceability and helps users and maintainers validate knowledge-grounded answers. A source should contain enough metadata to identify the original document without exposing internal credentials or unrelated payload data.
 
+`session_id` is a required opaque identifier of 1 to 128 characters. Reuse the
+same value for every turn in one conversation; a different value starts an
+isolated conversation. Allowed characters are letters, numbers, `.`, `_`, `:`,
+and `-`.
+
+Memory is held inside the API process by `MemorySaver`. It is lost whenever the
+container restarts or is redeployed and is not shared across replicas. Use a
+durable LangGraph checkpointer before scaling beyond one replica or requiring
+long-term conversation retention.
+
+### n8n chat integration
+
+Connect a Chat Trigger to an HTTP Request node configured with:
+
+- Method: `POST`
+- URL: `http://club-tiempo-libre-agent:8000/chat`
+- Header: `X-API-Key` with the agent API key stored in an n8n credential
+- JSON body:
+
+```json
+{
+  "session_id": "={{ $json.sessionId }}",
+  "message": "={{ $json.chatInput }}"
+}
+```
+
+The Chat Trigger must pass the same `sessionId` on follow-up messages. Map the
+HTTP response's `answer` field to the chat output; `sources` remains available
+for links or audit metadata.
+
 ## Agent design with LangGraph
 
 The compiled graph keeps routing, retrieval, context construction, and generation in separate nodes.
@@ -514,7 +550,6 @@ Potential future nodes include:
 - `query_google_sheets`
 - `validate_answer`
 - `summarize_context`
-- `memory_update`
 
 LangGraph is used because it supports:
 
@@ -525,7 +560,10 @@ LangGraph is used because it supports:
 - Future human-in-the-loop or approval steps.
 - Traceability of the decision path.
 
-The graph state can carry the input message, classified intent, retrieved chunks, built context, final answer, sources, tool results, and controlled error information. Sensitive values must not be copied into that state or emitted in traces.
+The graph state carries bounded conversation messages alongside the input
+message, classified intent, retrieved chunks, built context, final answer,
+sources, and controlled error information. Sensitive values must not be copied
+into that state or emitted in traces.
 
 ## Qdrant integration
 
@@ -673,9 +711,9 @@ Logs and metrics should support diagnosis without recording secrets or unnecessa
 
 - [x] Add API-key authentication.
 - Add response streaming.
-- Add conversational memory.
+- [x] Add process-local conversational memory.
 - Add a Google Sheets MCP integration.
-- Add an n8n integration.
+- [x] Document the n8n chat integration.
 - Add response-quality evaluation.
 - [x] Add baseline structured observability.
 - [x] Add automated tests and a coverage gate.

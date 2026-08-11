@@ -13,15 +13,15 @@ from app.main import create_app
 class FakeRuntime:
     def __init__(self, response: ChatResponse | None = None) -> None:
         self.response = response or ChatResponse(answer="Hello", sources=[])
-        self.messages: list[str] = []
+        self.messages: list[tuple[str, str]] = []
 
-    async def answer(self, message: str) -> ChatResponse:
-        self.messages.append(message)
+    async def answer(self, message: str, session_id: str) -> ChatResponse:
+        self.messages.append((message, session_id))
         return self.response
 
 
 class FailingRuntime:
-    async def answer(self, _message: str) -> ChatResponse:
+    async def answer(self, _message: str, _session_id: str) -> ChatResponse:
         raise RetrievalError("contains an internal endpoint that must not leak")
 
 
@@ -53,13 +53,17 @@ async def test_health_and_chat_contract() -> None:
     async with api_client(app) as client:
         health_response = await client.get("/health")
         chat_response = await client.post(
-            "/chat", json={"message": "How is a registration managed?"}
+            "/chat",
+            json={
+                "session_id": "test-session",
+                "message": "How is a registration managed?",
+            },
         )
 
     assert health_response.json() == {"status": "ok"}
     assert chat_response.status_code == 200
     assert chat_response.json()["sources"][0]["score"] == 0.82
-    assert runtime.messages == ["How is a registration managed?"]
+    assert runtime.messages == [("How is a registration managed?", "test-session")]
     assert chat_response.headers["x-request-id"]
 
 
@@ -68,10 +72,12 @@ async def test_chat_requires_configured_api_key() -> None:
     app = create_app(runtime=FakeRuntime(), settings=settings)
 
     async with api_client(app) as client:
-        unauthorized = await client.post("/chat", json={"message": "Hello"})
+        unauthorized = await client.post(
+            "/chat", json={"session_id": "auth-session", "message": "Hello"}
+        )
         authorized = await client.post(
             "/chat",
-            json={"message": "Hello"},
+            json={"session_id": "auth-session", "message": "Hello"},
             headers={"Authorization": "Bearer test-secret"},
         )
 
@@ -85,7 +91,7 @@ async def test_external_failure_returns_sanitized_service_unavailable() -> None:
     async with api_client(app) as client:
         response = await client.post(
             "/chat",
-            json={"message": "Registration process"},
+            json={"session_id": "failure-session", "message": "Registration process"},
             headers={"X-Request-ID": "test-request-123"},
         )
 

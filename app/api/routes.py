@@ -43,4 +43,4 @@ async def health() -> HealthResponse:
 )
 async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
     runtime: AgentRuntime = request.app.state.runtime
-    return await runtime.answer(payload.message)
+    return await runtime.answer(payload.message, payload.session_id)

@@ -152,7 +152,10 @@ jobs:
           request = Request(
               "http://127.0.0.1:8000/chat",
               data=json.dumps(
-                  {"message": "What is the registration process for a camp?"}
+                  {
+                    "session_id": "deployment-smoke-test",
+                    "message": "What is the registration process for a camp?",
+                  }
               ).encode(),
               headers={
                   "Content-Type": "application/json",
