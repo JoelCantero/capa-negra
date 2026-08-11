@@ -29,6 +29,10 @@ class AgentNodes:
         self._retriever = retriever
         self._max_context_chars = settings.max_context_chars
 
+    async def local_greeting(self, state: AgentState) -> AgentState:
+        answer = state["local_response"]
+        return {"answer": answer, "messages": [AIMessage(content=answer)], "sources": []}
+
     async def classify_intent(self, state: AgentState) -> AgentState:
         response = await self._model.complete(
             [

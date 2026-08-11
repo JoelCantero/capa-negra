@@ -538,6 +538,7 @@ The compiled graph keeps routing, retrieval, context construction, and generatio
 
 | Initial node | Responsibility |
 | --- | --- |
+| `local_greeting` | Return an in-character predefined greeting without external calls. |
 | `classify_intent` | Classify the request and select the next branch. |
 | `retrieve_knowledge` | Embed the query and retrieve relevant chunks from Qdrant. |
 | `build_context` | Deduplicate, bound, and format retrieved evidence. |
@@ -549,6 +550,12 @@ tone, and safety boundaries. The response nodes prepend it to their specific
 general, knowledge, or fallback instructions. Task instructions and authorized
 knowledge remain authoritative, and the intent classifier uses its own isolated
 JSON-only prompt.
+
+Standalone greetings such as `Hola`, `Buenos días`, `Hello`, or `Bon dia` are
+normalized and answered by the local greeting branch. This path calls neither
+the LLM nor Qdrant, but its response is still stored in the session history.
+Messages that contain a greeting plus another request continue through intent
+classification so the request is not discarded.
 
 Potential future nodes include:
 

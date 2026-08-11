@@ -29,6 +29,7 @@ def add_recent_messages(
 class AgentState(TypedDict, total=False):
     message: str
     messages: Annotated[list[AnyMessage], add_recent_messages]
+    local_response: str
     intent: Intent
     chunks: list[RetrievedChunk]
     context: str

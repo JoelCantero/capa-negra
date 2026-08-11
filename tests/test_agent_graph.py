@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from langchain_core.messages import AIMessage, HumanMessage
 
 from app.agent.graph import LangGraphAgent
+from app.agent.greetings import SPANISH_GREETING_RESPONSE
 from app.agent.nodes import AgentNodes
 from app.agent.prompts import BASE_SYSTEM_PROMPT
 from app.agent.state import add_recent_messages
@@ -65,6 +66,44 @@ def test_recent_messages_stay_bounded_and_start_with_user() -> None:
     assert history[-1].content == "New answer"
 
 
+async def test_standalone_greeting_uses_local_response() -> None:
+    model = FakeChatModel([])
+    retriever = FakeRetriever()
+
+    response = await build_agent(model, retriever).answer("¡Hola! 👋", "greeting-session")
+
+    assert response.answer == SPANISH_GREETING_RESPONSE
+    assert response.sources == []
+    assert model.calls == []
+    assert retriever.queries == []
+
+
+async def test_greeting_with_a_question_still_uses_the_agent() -> None:
+    model = FakeChatModel(['{"intent":"general_query"}', "I can help with that."])
+    retriever = FakeRetriever()
+
+    await build_agent(model, retriever).answer(
+        "Hola, ¿puedes ayudarme con una inscripción?", "question-session"
+    )
+
+    assert len(model.calls) == 2
+
+
+async def test_local_greeting_is_saved_in_conversation_history() -> None:
+    model = FakeChatModel(['{"intent":"general_query"}', "Acabo de saludarte."])
+    agent = build_agent(model, FakeRetriever())
+
+    await agent.answer("Hola", "greeting-memory-session")
+    await agent.answer("¿Qué acabas de hacer?", "greeting-memory-session")
+
+    classifier_messages = model.calls[0][0]
+    assert [message["content"] for message in classifier_messages[1:]] == [
+        "Hola",
+        SPANISH_GREETING_RESPONSE,
+        "¿Qué acabas de hacer?",
+    ]
+
+
 async def test_knowledge_query_retrieves_context_and_returns_sources() -> None:
     model = FakeChatModel(
         [
@@ -96,12 +135,12 @@ async def test_knowledge_query_retrieves_context_and_returns_sources() -> None:
 
 
 async def test_general_query_does_not_call_retriever() -> None:
-    model = FakeChatModel(['{"intent":"general_query"}', "Hello! How can I help?"])
+    model = FakeChatModel(['{"intent":"general_query"}', "You are welcome!"])
     retriever = FakeRetriever()
 
-    response = await build_agent(model, retriever).answer("Hello", "general-session")
+    response = await build_agent(model, retriever).answer("Thank you", "general-session")
 
-    assert response.answer == "Hello! How can I help?"
+    assert response.answer == "You are welcome!"
     assert response.sources == []
     assert retriever.queries == []
     assert BASE_SYSTEM_PROMPT not in model.calls[0][0][0]["content"]
