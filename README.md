@@ -81,6 +81,7 @@ Qdrant should not be exposed directly to the Internet. It should remain on an in
 
 LangGraph models the agent as a decision graph with explicit state and conditional transitions. The compiled graph contains:
 
+- `local_greeting`
 - `classify_intent`
 - `retrieve_knowledge`
 - `build_context`
@@ -189,14 +190,20 @@ Not every question should trigger a vector search. A LangGraph intent-classifica
 
 ```mermaid
 flowchart TD
-start[START] --> classify[classify_intent]
-classify -->|knowledge_query| retrieve[retrieve_knowledge]
-retrieve --> generate[generate_answer]
+start([START]) --> entry{Standalone greeting?}
+entry -->|yes| greeting[local_greeting<br/>Predefined response]
+greeting --> finish([END])
+entry -->|no| classify[classify_intent<br/>LLM]
+classify -->|knowledge_query| retrieve[retrieve_knowledge<br/>BGE-M3 + Qdrant]
+retrieve --> context[build_context]
+context --> generate[generate_answer<br/>LLM]
+classify -->|general_query| generate
 classify -->|tool_query| tool[call_tool]
-tool --> generate
-classify -->|general_query| direct[direct_answer]
-classify -->|incomplete_query| clarify[request_clarification]
-classify -->|unsupported_query| fallback[fallback_response]
+tool --> fallback[fallback_response<br/>LLM]
+classify -->|incomplete_query| fallback
+classify -->|unsupported_query| fallback
+generate --> finish
+fallback --> finish
 ```
 
 Classification can begin with structured LLM output and deterministic safeguards. As the project matures, evaluation data should be used to measure routing accuracy and identify cases where retrieval was unnecessary or missing.
