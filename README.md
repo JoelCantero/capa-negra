@@ -544,6 +544,12 @@ The compiled graph keeps routing, retrieval, context construction, and generatio
 | `generate_answer` | Invoke the configured LLM and build a sourced response. |
 | `fallback_response` | Handle unsupported requests and controlled failures. |
 
+`BASE_SYSTEM_PROMPT` defines La Capa Negra's identity, mystery, child-friendly
+tone, and safety boundaries. The response nodes prepend it to their specific
+general, knowledge, or fallback instructions. Task instructions and authorized
+knowledge remain authoritative, and the intent classifier uses its own isolated
+JSON-only prompt.
+
 Potential future nodes include:
 
 - `call_mcp_tool`

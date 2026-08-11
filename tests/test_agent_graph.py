@@ -5,6 +5,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from app.agent.graph import LangGraphAgent
 from app.agent.nodes import AgentNodes
+from app.agent.prompts import BASE_SYSTEM_PROMPT
 from app.agent.state import add_recent_messages
 from app.config import Settings
 from app.llm.base import ChatMessage
@@ -89,6 +90,7 @@ async def test_knowledge_query_retrieves_context_and_returns_sources() -> None:
 
     assert retriever.queries == ["How is a registration managed?"]
     assert response.sources[0].title == "Registrations"
+    assert BASE_SYSTEM_PROMPT in model.calls[1][0][0]["content"]
     assert "KNOWLEDGE CONTEXT" in model.calls[1][0][0]["content"]
     assert "docs/campamentos/inscripciones.md" in model.calls[1][0][0]["content"]
 
@@ -102,6 +104,8 @@ async def test_general_query_does_not_call_retriever() -> None:
     assert response.answer == "Hello! How can I help?"
     assert response.sources == []
     assert retriever.queries == []
+    assert BASE_SYSTEM_PROMPT not in model.calls[0][0][0]["content"]
+    assert BASE_SYSTEM_PROMPT in model.calls[1][0][0]["content"]
 
 
 async def test_tool_query_returns_controlled_fallback_without_retrieval() -> None:
@@ -120,6 +124,7 @@ async def test_tool_query_returns_controlled_fallback_without_retrieval() -> Non
     assert "cannot access" in response.answer
     assert response.sources == []
     assert retriever.queries == []
+    assert BASE_SYSTEM_PROMPT in model.calls[1][0][0]["content"]
     assert "no MCP tool is enabled" in model.calls[1][0][0]["content"]
 
 

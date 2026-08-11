@@ -7,6 +7,7 @@ from app.agent.prompts import (
     FALLBACK_PROMPT,
     GENERAL_ANSWER_PROMPT,
     KNOWLEDGE_ANSWER_PROMPT,
+    response_system_prompt,
 )
 from app.agent.state import AgentState, Intent
 from app.api.schemas import Source
@@ -52,13 +53,13 @@ class AgentNodes:
         if intent == Intent.KNOWLEDGE_QUERY:
             context = state.get("context", "")
             evidence = context or "No relevant knowledge chunks were retrieved."
-            system_prompt = f"{KNOWLEDGE_ANSWER_PROMPT}\n\nKNOWLEDGE CONTEXT:\n{evidence}"
+            instructions = f"{KNOWLEDGE_ANSWER_PROMPT}\n\nKNOWLEDGE CONTEXT:\n{evidence}"
         else:
-            system_prompt = GENERAL_ANSWER_PROMPT
+            instructions = GENERAL_ANSWER_PROMPT
 
         answer = await self._model.complete(
             [
-                ChatMessage(role="system", content=system_prompt),
+                ChatMessage(role="system", content=response_system_prompt(instructions)),
                 *self._conversation_messages(state),
             ],
             temperature=0.2,
@@ -77,7 +78,10 @@ class AgentNodes:
         reason = state.get("fallback_reason") or self._fallback_reason(state["intent"])
         answer = await self._model.complete(
             [
-                ChatMessage(role="system", content=f"{FALLBACK_PROMPT}\n\nLIMITATION: {reason}"),
+                ChatMessage(
+                    role="system",
+                    content=response_system_prompt(f"{FALLBACK_PROMPT}\n\nLIMITATION: {reason}"),
+                ),
                 *self._conversation_messages(state),
             ],
             temperature=0.1,
